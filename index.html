@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="manifest" href="manifest.json"><link rel="apple-touch-icon" href="icon-192.png"><meta name="theme-color" content="#0091ff">
+<title>수업 체크</title>
+<meta name="claude:search" content="선생님용 수업 체크 앱. 학생 카드에서 다음 수업을 잡으면 횟수가 올라가고 메모를 남긴다. 할 일 목록 모양이다.">
+<style>
+:root{--bg:#f1f4f7;--card:#fff;--ink:#0b1b33;--sub:#8b95a3;--blue:#0091ff;--pale:#cde5f8}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#11151b;--card:#1c222b;--ink:#eef2f7;--sub:#94a0ae;--pale:#17344d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#11151b;--card:#1c222b;--ink:#eef2f7;--sub:#94a0ae;--pale:#17344d;color-scheme:dark}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{overflow-x:hidden;min-height:100vh;touch-action:pan-y;max-width:520px;margin:auto;padding:16px 16px 100px}
+h1{font-size:16px;color:var(--sub)}
+.card{display:flex;align-items:center;gap:14px;background:var(--card);border-radius:16px;padding:14px;margin-bottom:8px}
+button{font:inherit;border:0;cursor:pointer;background:none;color:inherit}
+.check{width:30px;height:30px;flex:none;border-radius:50%;border:2px solid var(--sub);color:#fff}
+.check.on{background:var(--blue);border-color:var(--blue)}
+.info{flex:1;min-width:0;text-align:left;padding:0}
+.info div{font-size:13px;color:var(--sub);margin-top:4px;overflow-wrap:anywhere}
+.info b{font-size:17px}
+.num{min-width:36px;height:36px;border-radius:18px;background:var(--pale);color:var(--blue);font-weight:700}
+#add{position:fixed;right:20px;bottom:calc(20px + env(safe-area-inset-bottom,0px));width:60px;height:60px;border-radius:50%;background:var(--blue);color:#fff;font-size:30px}
+dialog{width:min(92vw,400px);border:0;border-radius:18px;background:var(--card);color:var(--ink);padding:18px}
+dialog::backdrop{background:#0007}
+label{display:block;font-size:13px;color:var(--sub);margin-bottom:10px}
+input,textarea{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:0;border-radius:10px}
+.row{display:flex;justify-content:flex-end;gap:8px}
+.row button{padding:10px 14px;border-radius:10px}
+.ok{background:var(--blue);color:#fff}
+#pick label{display:flex;align-items:center;gap:10px;font-size:16px;color:var(--ink);padding:6px 0;margin:0}
+#pick input{width:20px;height:20px;margin:0}
+.info small{font-size:13px;color:var(--sub);margin-left:8px}
+#del{margin-right:auto;color:#e5484d}
+#tabs{display:flex;gap:8px;margin-top:8px}
+#tabs button{flex:1;padding:10px;border-radius:20px;background:var(--card);color:var(--sub)}
+#tabs button[aria-pressed=true]{background:var(--pale);color:var(--blue);font-weight:700}
+select{display:block;width:100%;margin-top:4px;padding:10px;font:inherit;color:var(--ink);background:var(--bg);border:0;border-radius:10px}
+</style></head><body>
+<main><div id="tabs"></div><h1 id="head">불러오는 중…</h1><div id="list"></div><p style="text-align:center;font-size:14px;color:var(--sub);margin-top:24px"><button id="backup">백업 저장</button> · <label style="display:inline;cursor:pointer;padding:6px">백업 불러오기<input id="file" type="file" accept=".json,application/json" hidden></label></p></main>
+<button id="add" aria-label="학생 추가" hidden>+</button>
+<dialog id="edit">
+<p tabindex="-1" autofocus><b>학생 정보</b></p>
+<label>분류<select id="cat"><option>대기</option><option>수업</option><option>미수업</option></select></label>
+<label>이름<input id="name"></label>
+<label>다음 수업 날짜<input id="date" type="date"></label>
+<label>시간<input id="time" type="text" inputmode="numeric" placeholder="예: 1500"></label>
+<label>수업 횟수<input id="count" type="number" min="0" inputmode="numeric"></label>
+<label>메모<textarea id="memo" rows="3"></textarea></label>
+<div class="row"><button id="del">삭제</button><button data-close>취소</button><button class="ok" id="save">저장</button></div>
+</dialog>
+<dialog id="book">
+<p tabindex="-1" autofocus><b id="who"></b></p>
+<div id="pick">
+<label><input type="radio" name="to" value="대기"> 대기</label>
+<label><input type="radio" name="to" value="수업"> 수업 (횟수 +1)</label>
+<label><input type="radio" name="to" value="미수업"> 미수업</label>
+</div>
+<div id="when"><label>날짜<input id="next" type="date"></label><label>시간<input id="nexttime" type="text" inputmode="numeric" placeholder="예: 1500"></label></div>
+<div class="row"><button data-close>취소</button><button class="ok" id="go">확인</button></div>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+let col,items=[],cur=null,done=null,armed=false,tab='수업';
+const CATS=['대기','수업','미수업'],catOf=s=>s.cat==='보류'?'대기':s.cat||'수업';
+const fmt=v=>v.trim().replace(/^(\d{1,2}):?(\d{2})$/,(m,h,n)=>h.padStart(2,'0')+':'+n);
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+function el(tag,cls,text){const e=document.createElement(tag);e.className=cls;if(text!=null)e.textContent=text;return e}
+const short=s=>[s.date?(+s.date.slice(5,7))+'/'+(+s.date.slice(8))+'('+'일월화수목금토'[new Date(s.date+'T12:00').getDay()]+')':'',s.time||''].join(' ').trim();
+function render(){
+  $('tabs').replaceChildren(...CATS.map(t=>{const b=el('button','',t+' '+items.filter(s=>catOf(s)===t).length);b.setAttribute('aria-pressed',t===tab);b.onclick=()=>{tab=t;render()};return b}));
+  const shown=items.filter(s=>catOf(s)===tab);
+  $('head').textContent=tab+' ('+shown.length+')';
+  $('list').replaceChildren(...shown.map(s=>{
+    const card=el('div','card'),c=el('button','check'+(done===s.id?' on':''),done===s.id?'✓':''),info=el('button','info'),n=el('button','num',s.count||0);
+    c.setAttribute('aria-label',s.name+' 수업 잡기');n.setAttribute('aria-label','수업 횟수 수정');
+    info.append(el('b','',s.name),el('small','',short(s)));
+    if(s.memo)info.append(el('div','','📝 '+s.memo));
+    c.onclick=()=>{cur=s;$('who').textContent=s.name;const d=s.date?new Date(s.date+'T12:00'):new Date();d.setDate(d.getDate()+7);$('next').value=iso(d);$('nexttime').value=s.time||'';document.querySelector('[name=to][value="수업"]').checked=true;$('when').hidden=false;$('book').showModal()};
+    info.onclick=n.onclick=()=>open(s);
+    card.append(n,info,c);return card}));
+}
+function open(s){cur=s;armed=false;$('del').textContent='삭제';$('del').hidden=!s;
+  for(const k of ['name','date','time','memo'])$(k).value=s?s[k]||'':'';
+  $('count').value=s?s.count||0:0;$('cat').value=s?catOf(s):tab;$('edit').showModal()}
+async function write(fn){try{await fn()}catch(e){alertLine('저장하지 못했어요. 다시 시도해 주세요.')}}
+function alertLine(t){$('head').textContent=t}
+let sx=0,sy=0,mx=0,side=false;
+const area=document.querySelector('main'),list=$('list');
+const ease={duration:260,easing:'cubic-bezier(.22,.61,.36,1)'};
+const can=dx=>!!CATS[CATS.indexOf(tab)+(dx<0?1:-1)];
+function back(){list.animate([{transform:list.style.transform||'none'},{transform:'none'}],ease);list.style.transform=''}
+area.addEventListener('touchstart',e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY;mx=0;side=false},{passive:true});
+area.addEventListener('touchmove',e=>{const dx=e.touches[0].clientX-sx,dy=e.touches[0].clientY-sy;
+  if(!side&&Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy)*1.5)side=true;
+  if(!side||!col)return;mx=dx;list.style.transform='translateX('+(can(dx)?dx:dx/4)+'px)'},{passive:true});
+area.addEventListener('touchend',()=>{
+  if(!side)return;
+  if(Math.abs(mx)<60||!can(mx))return back();
+  const w=list.offsetWidth,dir=mx<0?-1:1,from=list.style.transform;
+  const out=list.animate([{transform:from,opacity:1},{transform:'translateX('+dir*w+'px)',opacity:0}],{duration:150,easing:'ease-in',fill:'forwards'});
+  out.onfinish=()=>{tab=CATS[CATS.indexOf(tab)-dir];list.style.transform='';render();out.cancel();
+    list.animate([{transform:'translateX('+(-dir*w)+'px)',opacity:0},{transform:'none',opacity:1}],ease)}},{passive:true});
+area.addEventListener('touchcancel',back,{passive:true});
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+$('add').onclick=()=>open(null);
+$('save').onclick=()=>{const name=$('name').value.trim();if(!name)return $('name').focus();
+  const data={name,cat:$('cat').value,date:$('date').value,time:fmt($('time').value),memo:$('memo').value.trim(),count:Math.max(0,parseInt($('count').value)||0)};
+  const id=cur?cur.id:'s'+Date.now();$('edit').close();write(()=>col.doc(id).set(data))};
+$('del').onclick=()=>{if(!armed){armed=true;$('del').textContent='한 번 더 누르면 삭제';return}
+  const id=cur.id;$('edit').close();write(()=>col.doc(id).delete())};
+document.querySelectorAll('[name=to]').forEach(r=>r.onchange=()=>$('when').hidden=r.value!=='수업');
+$('go').onclick=()=>{const {id,...data}=cur,to=document.querySelector('[name=to]:checked').value;
+  let next={...data,cat:to};
+  if(to==='수업'){const date=$('next').value;if(!date)return;next={...next,date,time:fmt($('nexttime').value),count:(data.count||0)+1}}
+  $('book').close();done=id;render();setTimeout(()=>{done=null;render()},1200);
+  write(()=>col.doc(id).set(next))};
+const KEY='lessons';
+(()=>{let data,cb;
+  try{data=JSON.parse(localStorage.getItem(KEY)||'{}')}catch(e){return alertLine('저장된 기록을 읽지 못했어요.')}
+  const emit=()=>cb({docs:Object.entries(data).map(([id,d])=>({id,data:()=>d}))});
+  const save=next=>{localStorage.setItem(KEY,JSON.stringify(next));data=next;emit()};
+  col={doc:id=>({set:async d=>save({...data,[id]:d}),delete:async()=>{const n={...data};delete n[id];save(n)}}),
+    onSnapshot:f=>{cb=f;emit()}};
+  $('add').hidden=false;
+  col.onSnapshot(q=>{items=q.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(a.date||'9').localeCompare(b.date||'9')||(a.time||'').localeCompare(b.time||'')||a.id.localeCompare(b.id));render()});
+  $('backup').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='수업체크-백업.json';a.click()};
+  $('file').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
+      if(!Object.values(d).every(s=>s&&typeof s.name==='string'))throw 0;
+      if(Object.keys(data).length&&!confirm('지금 기록을 백업 파일 내용으로 바꿀까요?'))return;save(d)}
+    catch(x){alert('백업 파일을 불러오지 못했어요.')}e.target.value=''};
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+})();
+</script></body></html>
